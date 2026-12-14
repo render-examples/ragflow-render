@@ -164,7 +164,14 @@ services:
     disk:
       name: nats-data
       mountPath: /data
-      sizeGB: 1
+      # RAGFlow creates two JetStream streams that reserve 1 GiB each, and
+      # JetStream uses at most 75% of the free disk.
+      sizeGB: 5
+    envVars:
+      # Points Render's port probe at the HTTP monitoring port. Otherwise it
+      # hits the client port and NATS logs a parser error every second.
+      - key: PORT
+        value: "8222"
 
   # Cache, locks and session state. Paid Key Value plans persist to disk.
   - type: keyvalue
