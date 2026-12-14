@@ -1,0 +1,175 @@
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
+#
+# RAGFlow on Render: https://github.com/infiniflow/ragflow
+#
+# Upstream's Docker Compose stack, as Render services. The cache runs on Render
+# Key Value. Everything else runs as private services with disks, with
+# generated passwords instead of upstream's shared default.
+services:
+  # Web UI, API and document parsing. nginx serves the UI on port 80 and
+  # forwards /api/* to the RAGFlow server.
+  - type: web
+    name: ragflow
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: pro plus
+    region: virginia
+    healthCheckPath: /api/v1/system/ping
+    envVars:
+      - key: PORT
+        value: "80"
+      # Sign in at the service URL with this email and the generated
+      # DEFAULT_SUPERUSER_PASSWORD (shown in the Environment tab). Both only
+      # take effect when the first admin is created, on the first deploy.
+      - key: DEFAULT_SUPERUSER_EMAIL
+        value: admin@ragflow.io
+      - key: DEFAULT_SUPERUSER_PASSWORD
+        generateValue: true
+      # Upstream lets anyone with the URL create an account. Set to 1 to allow
+      # self-service sign-up.
+      - key: ENABLE_REGISTER
+        value: "0"
+      - key: REGISTER_ENABLED
+        value: "0"
+      # Signs login sessions. Without it, RAGFlow keeps a generated key only
+      # in the cache.
+      - key: RAGFLOW_SECRET_KEY
+        generateValue: true
+      # render-start.sh derives the key that encrypts data source credentials
+      # from this. Don't change it once data sources are connected.
+      - key: RAGFLOW_CONNECTOR_KEY_SEED
+        generateValue: true
+
+      - key: DOC_ENGINE
+        value: elasticsearch
+      - key: ES_HOST
+        fromService:
+          type: pserv
+          name: ragflow-elasticsearch
+          property: host
+      - key: ELASTIC_PASSWORD
+        fromService:
+          type: pserv
+          name: ragflow-elasticsearch
+          envVarKey: ELASTIC_PASSWORD
+
+      - key: DB_TYPE
+        value: mysql
+      - key: MYSQL_HOST
+        fromService:
+          type: pserv
+          name: ragflow-mysql
+          property: host
+      - key: MYSQL_USER
+        value: root
+      - key: MYSQL_PASSWORD
+        fromService:
+          type: pserv
+          name: ragflow-mysql
+          envVarKey: MYSQL_ROOT_PASSWORD
+      - key: MYSQL_DBNAME
+        value: rag_flow
+
+      - key: MINIO_HOST
+        fromService:
+          type: pserv
+          name: ragflow-minio
+          property: host
+      - key: MINIO_USER
+        fromService:
+          type: pserv
+          name: ragflow-minio
+          envVarKey: MINIO_ROOT_USER
+      - key: MINIO_PASSWORD
+        fromService:
+          type: pserv
+          name: ragflow-minio
+          envVarKey: MINIO_ROOT_PASSWORD
+
+      - key: KVROCKS_HOST
+        fromService:
+          type: keyvalue
+          name: ragflow-cache
+          property: host
+
+      - key: NATS_HOST
+        fromService:
+          type: pserv
+          name: ragflow-nats
+          property: host
+
+  # Full-text and vector search index.
+  - type: pserv
+    name: ragflow-elasticsearch
+    runtime: docker
+    dockerfilePath: ./elasticsearch/Dockerfile
+    dockerContext: ./elasticsearch
+    plan: pro
+    region: virginia
+    disk:
+      name: elasticsearch-data
+      mountPath: /var/data
+      sizeGB: 20
+    envVars:
+      - key: ELASTIC_PASSWORD
+        generateValue: true
+      - key: ES_JAVA_OPTS
+        value: -Xms2g -Xmx2g
+
+  # Metadata: users, knowledge bases, documents, settings.
+  - type: pserv
+    name: ragflow-mysql
+    runtime: docker
+    dockerfilePath: ./mysql/Dockerfile
+    dockerContext: ./mysql
+    plan: standard
+    region: virginia
+    disk:
+      name: mysql-data
+      mountPath: /var/lib/mysql
+      sizeGB: 10
+    envVars:
+      - key: MYSQL_ROOT_PASSWORD
+        generateValue: true
+      - key: MYSQL_DATABASE
+        value: rag_flow
+
+  # Uploaded files and images extracted from them.
+  - type: pserv
+    name: ragflow-minio
+    runtime: docker
+    dockerfilePath: ./minio/Dockerfile
+    dockerContext: ./minio
+    plan: starter
+    region: virginia
+    disk:
+      name: minio-data
+      mountPath: /data
+      sizeGB: 20
+    envVars:
+      - key: MINIO_ROOT_USER
+        value: ragflow
+      - key: MINIO_ROOT_PASSWORD
+        generateValue: true
+
+  # Task queue for document parsing.
+  - type: pserv
+    name: ragflow-nats
+    runtime: docker
+    dockerfilePath: ./nats/Dockerfile
+    dockerContext: ./nats
+    plan: starter
+    region: virginia
+    disk:
+      name: nats-data
+      mountPath: /data
+      sizeGB: 1
+
+  # Cache, locks and session state. Paid Key Value plans persist to disk.
+  - type: keyvalue
+    name: ragflow-cache
+    plan: starter
+    region: virginia
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
